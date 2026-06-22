@@ -163,3 +163,90 @@ class DocumentDeleteResponse(BaseModel):
     filename: str
     chunks_deleted: int
     message: str
+
+
+# ============================================================
+# 多 Agent 协作 & 状态持久化相关 Schema
+# ============================================================
+
+class HybridChatRequest(BaseModel):
+    """混合架构统一对话请求"""
+    message: str
+    session_id: Optional[str] = None
+    user_id: Optional[str] = None
+
+
+class HybridChatResponse(BaseModel):
+    """混合架构对话响应"""
+    success: bool
+    response: str
+    agent_used: Optional[str] = None
+    task_type: Optional[str] = None
+    complexity: Optional[str] = None
+    session_id: Optional[str] = None
+    fallback_used: Optional[bool] = None
+    fallback_reason: Optional[str] = None
+    metadata: Optional[dict] = None
+
+
+class TaskStateResponse(BaseModel):
+    """任务状态查询响应"""
+    task_id: str
+    status: str
+    progress: int
+    current_step: Optional[int] = None
+    total_steps: Optional[int] = None
+    goal: Optional[str] = None
+    updated_at: Optional[str] = None
+    last_checkpoint: Optional[str] = None
+    duration: Optional[float] = None
+    total_tokens: Optional[int] = None
+    agent_name: Optional[str] = None
+    agent_used: Optional[str] = None
+    final_response: Optional[str] = None
+    state_data: Optional[dict] = None
+    history: Optional[list] = None
+
+
+class TaskListItem(BaseModel):
+    """任务列表中的单个任务"""
+    task_id: str
+    goal: Optional[str] = None
+    status: str = "unknown"
+    user_id: Optional[str] = None
+    current_step: int = 0
+    total_steps: int = 0
+    updated_at: Optional[str] = None
+
+
+class TaskListResponse(BaseModel):
+    """任务列表响应"""
+    tasks: List[TaskListItem] = []
+    total: int = 0
+
+
+class UserMemoryResponse(BaseModel):
+    """用户记忆查询响应"""
+    user_id: str
+    total_memories: int
+    semantic_memories: list = []
+    episodic_memories: list = []
+    procedural_memories: list = []
+    has_vector_memory: bool = True
+
+
+class AgentInfo(BaseModel):
+    """单个 Agent 信息"""
+    name: str
+    description: Optional[str] = None
+    capabilities: list = []
+    status: str = "idle"
+    execution_count: int = 0
+    success_rate: float = 1.0
+    avg_duration: float = 0.0
+
+
+class AgentListResponse(BaseModel):
+    """Agent 列表响应"""
+    agents: List[AgentInfo]
+    total: int

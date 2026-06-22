@@ -315,16 +315,16 @@ def retrieve_documents(query: str, top_k: int = 5) -> Dict[str, Any]:
     candidate_k = max(top_k * 3, top_k)
     filter_expr = f"chunk_level == {LEAF_RETRIEVE_LEVEL}"
 
-    # ===== 调试:打印稀疏向量信息 =====
-    print("=" * 80)
-    print(f"[BM25 DEBUG] Query: {query}")
-    print(f"[BM25 DEBUG] Tokenized: {_embedding_service.tokenize(query)}")
-    sparse_emb = _embedding_service.get_sparse_embedding(query)
-    print(f"[BM25 DEBUG] Sparse embedding keys (first 10): {list(sparse_emb.keys())[:10]}")
-    print(f"[BM25 DEBUG] Sparse embedding values (first 10): {list(sparse_emb.values())[:10]}")
-    print(f"[BM25 DEBUG] Total docs in BM25 index: {_embedding_service._total_docs}")
-    print("=" * 80)
-    # ===================================
+    # # ===== 调试:打印稀疏向量信息 =====
+    # print("=" * 80)
+    # print(f"[BM25 DEBUG] Query: {query}")
+    # print(f"[BM25 DEBUG] Tokenized: {_embedding_service.tokenize(query)}")
+    # sparse_emb = _embedding_service.get_sparse_embedding(query)
+    # print(f"[BM25 DEBUG] Sparse embedding keys (first 10): {list(sparse_emb.keys())[:10]}")
+    # print(f"[BM25 DEBUG] Sparse embedding values (first 10): {list(sparse_emb.values())[:10]}")
+    # print(f"[BM25 DEBUG] Total docs in BM25 index: {_embedding_service._total_docs}")
+    # print("=" * 80)
+    # # ===================================
 
     try:
         dense_embeddings = _embedding_service.get_embeddings([query])

@@ -20,7 +20,7 @@ def _create_dense_embedder() -> HuggingFaceEmbeddings:
     device = os.getenv("EMBEDDING_DEVICE", "cpu")
     return HuggingFaceEmbeddings(
         model_name=model_name,
-        model_kwargs={"device": device, "local_files_only":True},
+        model_kwargs={"device": device},
         encode_kwargs={"normalize_embeddings": True},
     )
 
@@ -29,7 +29,7 @@ class EmbeddingService:
     """文本向量化服务 - 密集向量本地模型 + BM25 稀疏向量（持久化统计）"""
 
     def __init__(self, state_path: Path | str | None = None):
-        self._embedder = _create_dense_embedder()
+        self._embedder = None  # 延迟初始化，避免导入时加载大模型
         self._state_path = Path(state_path or os.getenv("BM25_STATE_PATH", _DEFAULT_STATE_PATH))
         self._lock = threading.Lock()
 
@@ -45,6 +45,12 @@ class EmbeddingService:
         self._avg_doc_len = 1.0                 # 文档平均长度
 
         self._load_state()
+
+    def _get_embedder(self) -> HuggingFaceEmbeddings:
+        """延迟初始化 dense embedder，只在首次需要时加载模型。"""
+        if self._embedder is None:
+            self._embedder = _create_dense_embedder()
+        return self._embedder
 
     def _recompute_avg_len(self) -> None:
         self._avg_doc_len = (
@@ -135,7 +141,7 @@ class EmbeddingService:
         if not texts:
             return []
         try:
-            return self._embedder.embed_documents(texts)
+            return self._get_embedder().embed_documents(texts)
         except Exception as e:
             raise Exception(f"本地嵌入模型调用失败: {str(e)}") from e
 

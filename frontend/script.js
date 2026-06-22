@@ -33,7 +33,44 @@ createApp({
                 role: 'user',
                 admin_code: ''
             },
-            authLoading: false
+            authLoading: false,
+            agents: [],
+            agentsLoading: false,
+            memoryData: {
+                total_memories: 0,
+                semantic_memories: [],
+                episodic_memories: [],
+                procedural_memories: []
+            },
+            memoryLoading: false,
+            memoryError: null,
+            memoryFilter: 'all',
+            memoryClearing: false,
+            taskIdInput: '',
+            taskData: null,
+            taskError: null,
+            taskQuerying: false,
+            taskResuming: false,
+            taskRecentTasks: [],
+
+            // Agent Studio
+            studioStats: { totalAgents: 0, onlineAgents: 0, totalExecutions: 0, avgTime: 0 },
+            studioAgents: [],
+            studioHistory: [],
+
+            // Trace View
+            traceTaskId: '',
+            traceData: null,
+            traceLoading: false,
+            traceError: null,
+            traceRecentTasks: [],
+
+            // Plan Tree
+            planTaskId: '',
+            planData: null,
+            planLoading: false,
+            planError: null,
+            planRecentTasks: [],
         };
     },
     computed: {
@@ -42,6 +79,19 @@ createApp({
         },
         isAdmin() {
             return this.currentUser?.role === 'admin';
+        },
+        getFilteredMemories() {
+            if (this.memoryFilter === 'all') {
+                return [
+                    ...this.memoryData.semantic_memories.map(m => ({...m, type: 'semantic'})),
+                    ...this.memoryData.episodic_memories.map(m => ({...m, type: 'episodic'}))
+                ];
+            } else if (this.memoryFilter === 'semantic') {
+                return this.memoryData.semantic_memories.map(m => ({...m, type: 'semantic'}));
+            } else if (this.memoryFilter === 'episodic') {
+                return this.memoryData.episodic_memories.map(m => ({...m, type: 'episodic'}));
+            }
+            return [];
         }
     },
     async mounted() {
@@ -199,7 +249,7 @@ createApp({
 
             this.messages.push({
                 text: text,
-                isUser: true
+                isUser: true,
             });
 
             this.userInput = '';
@@ -214,14 +264,15 @@ createApp({
                 isUser: false,
                 isThinking: true,
                 ragTrace: null,
-                ragSteps: []
+                ragSteps: [],
+                toolCalls: []
             });
             const botMsgIdx = this.messages.length - 1;
 
             this.abortController = new AbortController();
 
             try {
-                const response = await this.authFetch('/chat/stream', {
+                const response = await this.authFetch('/api/chat/stream', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -265,9 +316,37 @@ createApp({
                                         this.messages[botMsgIdx].ragSteps = [];
                                     }
                                     this.messages[botMsgIdx].ragSteps.push(data.step);
+                                } else if (data.type === 'tool_call') {
+                                    if (!this.messages[botMsgIdx].toolCalls) {
+                                        this.messages[botMsgIdx].toolCalls = [];
+                                    }
+                                    // 多Agent模式下 tool_call 的数据嵌套在 .call 中
+                                    const callInfo = data.call || data;
+                                    this.messages[botMsgIdx].toolCalls.push({
+                                        tool_name: callInfo.tool_name || callInfo.name,
+                                        args: callInfo.args,
+                                        result: callInfo.result
+                                    });
+                                } else if (data.type === 'tool_calls') {
+                                    if (!this.messages[botMsgIdx].toolCalls) {
+                                        this.messages[botMsgIdx].toolCalls = [];
+                                    }
+                                    this.messages[botMsgIdx].toolCalls = [...this.messages[botMsgIdx].toolCalls, ...data.tool_calls];
                                 } else if (data.type === 'error') {
                                     this.messages[botMsgIdx].isThinking = false;
-                                    this.messages[botMsgIdx].text += `\n[Error: ${data.content}]`;
+                                    this.messages[botMsgIdx].text += `\n[Error: ${data.content || data.error}]`;
+                                } else if (data.type === 'end') {
+                                    // 多Agent流式结束标记，无需处理
+                                } else if (data.type === 'start' || data.type === 'planning') {
+                                    // 多Agent启动/规划事件：设置thinking状态
+                                    if (this.messages[botMsgIdx].isThinking === false) {
+                                        this.messages[botMsgIdx].isThinking = true;
+                                    }
+                                } else if (data.type === 'fallback') {
+                                    // 多Agent回退事件：记录日志
+                                    console.info('[Multi-Agent] fallback:', data.message);
+                                } else if (data.type === 'node_completed') {
+                                    // 多Agent节点完成事件：可选的进度显示，暂不处理
                                 }
                             } catch (e) {
                                 console.warn('SSE parse error:', e);
@@ -330,7 +409,7 @@ createApp({
 
         async handleHistory() {
             if (!this.isAuthenticated) return;
-            this.activeNav = 'history';
+            this.activeNav = 'newChat';
             this.showHistorySidebar = true;
             try {
                 const response = await this.authFetch('/sessions');
@@ -409,6 +488,485 @@ createApp({
             this.activeNav = 'settings';
             this.showHistorySidebar = false;
             this.loadDocuments();
+        },
+
+        handleAgentList() {
+            this.activeNav = 'agents';
+            this.showHistorySidebar = false;
+            this.loadAgents();
+        },
+
+        handleMemory() {
+            this.activeNav = 'memory';
+            this.showHistorySidebar = false;
+            this.loadMemory('all');
+        },
+
+        handleTaskStatus() {
+            console.log('[v20260622] handleTaskStatus - 新版已生效');
+            this.activeNav = 'tasks';
+            this.showHistorySidebar = false;
+            this.taskData = null;
+            this.taskError = null;
+            this.taskIdInput = '';
+            this.loadTaskRecentTasks();
+        },
+
+        handleTrace() {
+            this.activeNav = 'trace';
+            this.showHistorySidebar = false;
+            this.traceTaskId = '';
+            this.traceData = null;
+            this.traceError = null;
+            this.loadTraceRecentTasks();
+        },
+
+        handlePlanTree() {
+            this.activeNav = 'plan-tree';
+            this.showHistorySidebar = false;
+            this.planTaskId = '';
+            this.planData = null;
+            this.planError = null;
+            this.loadPlanRecentTasks();
+        },
+
+        async loadTraceRecentTasks() {
+            try {
+                const response = await this.authFetch('/api/tasks?limit=10');
+                if (response.ok) {
+                    const data = await response.json();
+                    this.traceRecentTasks = data.tasks || [];
+                } else {
+                    this.traceRecentTasks = [];
+                }
+            } catch (err) {
+                console.warn('加载最近任务失败:', err);
+                this.traceRecentTasks = [];
+            }
+        },
+
+        async loadPlanRecentTasks() {
+            try {
+                const response = await this.authFetch('/api/tasks?limit=10');
+                if (response.ok) {
+                    const data = await response.json();
+                    this.planRecentTasks = data.tasks || [];
+                } else {
+                    this.planRecentTasks = [];
+                }
+            } catch (err) {
+                console.warn('加载最近任务失败:', err);
+                this.planRecentTasks = [];
+            }
+        },
+
+        selectTraceTask(taskId) {
+            this.traceTaskId = taskId;
+            this.loadTrace();
+        },
+
+        selectPlanTask(taskId) {
+            this.planTaskId = taskId;
+            this.loadPlanTree();
+        },
+
+        async loadAgents() {
+            this.agentsLoading = true;
+            try {
+                const response = await this.authFetch('/api/agents');
+                if (!response.ok) {
+                    throw new Error('加载智能体列表失败');
+                }
+                const data = await response.json();
+                this.agents = data.agents || [];
+            } catch (error) {
+                console.error('加载智能体列表失败:', error);
+                this.agents = [];
+            } finally {
+                this.agentsLoading = false;
+            }
+        },
+
+        async loadMemory(filter = 'all') {
+            if (!this.currentUser) return;
+            this.memoryLoading = true;
+            this.memoryError = null;
+            this.memoryFilter = filter;
+
+            try {
+                const userId = this.currentUser.username;
+                const response = await this.authFetch(
+                    `/api/memory/${encodeURIComponent(userId)}?memory_type=${filter}`
+                );
+                if (!response.ok) {
+                    throw new Error('加载记忆失败 (HTTP ' + response.status + ')');
+                }
+                const data = await response.json();
+                this.memoryData = {
+                    total_memories: data.total_memories || 0,
+                    semantic_memories: data.semantic_memories || [],
+                    episodic_memories: data.episodic_memories || [],
+                    procedural_memories: data.procedural_memories || []
+                };
+            } catch (error) {
+                console.error('加载记忆失败:', error);
+                this.memoryError = error.message || '加载失败';
+                this.memoryData = {
+                    total_memories: 0,
+                    semantic_memories: [],
+                    episodic_memories: [],
+                    procedural_memories: []
+                };
+            } finally {
+                this.memoryLoading = false;
+            }
+        },
+
+        async clearUserMemory() {
+            if (!this.currentUser) return;
+            if (!confirm('确定要清除你的所有记忆吗？此操作不可恢复。')) return;
+            
+            this.memoryClearing = true;
+            try {
+                const userId = this.currentUser.username;
+                const response = await this.authFetch(`/api/memory/${encodeURIComponent(userId)}`, {
+                    method: 'DELETE'
+                });
+                if (!response.ok) {
+                    throw new Error('清除记忆失败');
+                }
+                alert('记忆已成功清除');
+                this.loadMemory(this.memoryFilter);
+            } catch (error) {
+                console.error('清除记忆失败:', error);
+                alert('清除记忆失败，请重试');
+            } finally {
+                this.memoryClearing = false;
+            }
+        },
+
+        async loadTaskRecentTasks() {
+            try {
+                const response = await this.authFetch('/api/tasks?limit=20');
+                if (response.ok) {
+                    const data = await response.json();
+                    this.taskRecentTasks = data.tasks || [];
+                } else {
+                    this.taskRecentTasks = [];
+                }
+            } catch (err) {
+                console.warn('加载任务列表失败:', err);
+                this.taskRecentTasks = [];
+            }
+        },
+
+        selectTask(taskId) {
+            this.taskIdInput = taskId;
+            this.queryTaskStatus();
+        },
+
+        async queryTaskStatus() {
+            if (!this.taskIdInput) return;
+            this.taskQuerying = true;
+            this.taskError = null;
+            this.taskData = null;
+            
+            try {
+                const response = await this.authFetch(`/api/tasks/${encodeURIComponent(this.taskIdInput)}`);
+                if (!response.ok) {
+                    if (response.status === 404) {
+                        throw new Error('任务不存在，请检查任务ID是否正确');
+                    }
+                    throw new Error('查询任务状态失败');
+                }
+                this.taskData = await response.json();
+            } catch (error) {
+                console.error('查询任务状态失败:', error);
+                this.taskError = error.message || '查询任务状态失败';
+            } finally {
+                this.taskQuerying = false;
+            }
+        },
+
+        async resumeTask(taskId) {
+            this.taskResuming = true;
+            try {
+                const response = await this.authFetch(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+                    method: 'POST'
+                });
+                if (!response.ok) {
+                    throw new Error('恢复任务失败');
+                }
+                this.taskData = await response.json();
+                alert('任务已恢复执行');
+            } catch (error) {
+                console.error('恢复任务失败:', error);
+                alert('恢复任务失败，请重试');
+            } finally {
+                this.taskResuming = false;
+            }
+        },
+
+        // ===== Agent Studio =====
+        async handleAgentStudio() {
+            this.activeNav = 'agent-studio';
+            this.showHistorySidebar = false;
+            try {
+                // Load agents from API
+                const response = await this.authFetch('/api/agents');
+                if (response.ok) {
+                    const data = await response.json();
+                    this.studioAgents = data.agents || data || [];
+                } else {
+                    // Fallback: use existing agent data
+                    this.studioAgents = this.agents.length ? this.agents : [
+                        { name: 'knowledge_react_agent', status: 'idle', execution_count: 0, success_rate: 1 },
+                        { name: 'analysis_plan_agent', status: 'idle', execution_count: 0, success_rate: 1 },
+                        { name: 'document_plan_agent', status: 'idle', execution_count: 0, success_rate: 1 },
+                    ];
+                }
+            } catch (err) {
+                console.warn('Failed to load agents for studio, using defaults:', err);
+                this.studioAgents = this.agents.length ? this.agents : [
+                    { name: 'knowledge_react_agent', status: 'idle', execution_count: 0, success_rate: 1 },
+                    { name: 'analysis_plan_agent', status: 'idle', execution_count: 0, success_rate: 1 },
+                    { name: 'document_plan_agent', status: 'idle', execution_count: 0, success_rate: 1 },
+                ];
+            }
+
+            // Calculate stats
+            const total = this.studioAgents.length;
+            const online = this.studioAgents.filter(a => a.status === 'idle' || a.status === 'busy').length;
+            const execs = this.studioAgents.reduce((s, a) => s + (a.execution_count || 0), 0);
+            const times = this.studioAgents.filter(a => a.avg_duration).map(a => a.avg_duration);
+            const avg = times.length ? (times.reduce((s, v) => s + v, 0) / times.length).toFixed(1) : 0;
+
+            this.studioStats = {
+                totalAgents: total,
+                onlineAgents: online,
+                totalExecutions: execs,
+                avgTime: avg,
+            };
+
+            // Load execution history
+            try {
+                const histResponse = await this.authFetch('/api/tasks?limit=10&include_history=true');
+                if (histResponse.ok) {
+                    const histData = await histResponse.json();
+                    this.studioHistory = (histData.tasks || histData || []).map(t => ({
+                        agent: t.agent_used || t.agent || '-',
+                        query: t.goal || t.query || '-',
+                        status: t.status || 'done',
+                        duration: t.duration || t.total_duration || 0,
+                        time: t.updated_at ? new Date(t.updated_at).toLocaleString() : '-',
+                        tokens: t.total_tokens || t.tokens || '-',
+                    }));
+                }
+            } catch (_) {
+                this.studioHistory = [];
+            }
+        },
+
+        // ===== Trace View =====
+        async loadTrace() {
+            if (!this.traceTaskId) return;
+            this.traceLoading = true;
+            this.traceError = null;
+            this.traceData = null;
+
+            try {
+                const response = await this.authFetch(`/api/tasks/${encodeURIComponent(this.traceTaskId)}?include_history=true`);
+                if (!response.ok) throw new Error('未找到该任务的执行轨迹');
+                const data = await response.json();
+
+                // Transform task data into trace format
+                const stateData = data.state_data || data;
+                this.traceData = {
+                    total_duration: data.duration || data.total_duration,
+                    total_tokens: data.total_tokens,
+                    steps: this._extractSteps(stateData),
+                };
+            } catch (err) {
+                this.traceError = err.message;
+            } finally {
+                this.traceLoading = false;
+            }
+        },
+
+        _extractSteps(stateData) {
+            if (!stateData) return [];
+            // Try different step formats from agent state
+            let steps = stateData.steps || stateData.subtasks || stateData.completed || [];
+            if (stateData.plan) {
+                try {
+                    const plan = typeof stateData.plan === 'string' ? JSON.parse(stateData.plan) : stateData.plan;
+                    steps = Array.isArray(plan) ? plan : (plan.steps || plan.subtasks || []);
+                } catch (_) {}
+            }
+            if (!steps.length && stateData.current_step) {
+                // Generate synthetic steps from current_step
+                steps = [];
+                for (let i = 1; i <= (stateData.total_steps || stateData.current_step); i++) {
+                    steps.push({
+                        title: `步骤 ${i}`,
+                        status: i < stateData.current_step ? 'completed' : (i === stateData.current_step ? 'running' : 'pending'),
+                    });
+                }
+            }
+            return steps.map((s, i) => ({
+                ...s,
+                _expanded: i === 0, // Expand first step by default
+            }));
+        },
+
+        // ===== Plan Tree =====
+        async loadPlanTree() {
+            if (!this.planTaskId) return;
+            this.planLoading = true;
+            this.planError = null;
+            this.planData = null;
+
+            try {
+                const response = await this.authFetch(`/api/tasks/${encodeURIComponent(this.planTaskId)}`);
+                if (!response.ok) throw new Error('未找到该任务的规划');
+                const data = await response.json();
+
+                const stateData = data.state_data || data;
+                const planSubtasks = this._extractSubtasks(stateData);
+
+                this.planData = {
+                    goal: data.goal || stateData.goal || '',
+                    title: data.title || stateData.title || '',
+                    total: planSubtasks.length,
+                    completed: planSubtasks.filter(s => s.status === 'completed').length,
+                    in_progress: planSubtasks.filter(s => s.status === 'running' || s.status === 'in_progress').length,
+                    progress: data.progress || stateData.progress || Math.round((planSubtasks.filter(s => s.status === 'completed').length / Math.max(planSubtasks.length, 1)) * 100),
+                    subtasks: planSubtasks,
+                    steps: planSubtasks,
+                };
+            } catch (err) {
+                this.planError = err.message;
+            } finally {
+                this.planLoading = false;
+            }
+        },
+
+        _extractSubtasks(stateData) {
+            if (!stateData) return [];
+            let steps = stateData.steps || stateData.subtasks || [];
+            if (stateData.plan) {
+                try {
+                    const plan = typeof stateData.plan === 'string' ? JSON.parse(stateData.plan) : stateData.plan;
+                    steps = Array.isArray(plan) ? plan : (plan.steps || plan.subtasks || []);
+                } catch (_) {}
+            }
+            if (!steps.length && stateData.current_step) {
+                for (let i = 1; i <= (stateData.total_steps || stateData.current_step); i++) {
+                    steps.push({
+                        title: `步骤 ${i}`,
+                        status: i < stateData.current_step ? 'completed' : (i === stateData.current_step ? 'running' : 'pending'),
+                    });
+                }
+            }
+            return steps;
+        },
+
+        // ===== Helpers =====
+        getTraceIcon(status) {
+            const icons = {
+                completed: 'fa-check-circle',
+                running: 'fa-spinner fa-spin',
+                in_progress: 'fa-spinner fa-spin',
+                failed: 'fa-times-circle',
+                paused: 'fa-pause-circle',
+                pending: 'fa-circle',
+            };
+            return icons[status] || 'fa-circle';
+        },
+
+        getPlanNodeIcon(status) {
+            const icons = {
+                completed: 'fa-check-circle',
+                running: 'fa-spinner fa-spin',
+                in_progress: 'fa-spinner fa-spin',
+                failed: 'fa-times-circle',
+                paused: 'fa-pause-circle',
+                pending: 'fa-clock',
+            };
+            return icons[status] || 'fa-clock';
+        },
+
+        truncate(text, maxLen = 100) {
+            if (!text || typeof text !== 'string') return '';
+            return text.length > maxLen ? text.slice(0, maxLen) + '...' : text;
+        },
+
+        getAgentColor(agentName) {
+            const colors = {
+                'knowledge_react_agent': '#667eea',
+                'analysis_plan_agent': '#f093fb',
+                'document_plan_agent': '#4facfe'
+            };
+            return colors[agentName] || '#a8edea';
+        },
+
+        getAgentIcon(agentName) {
+            const icons = {
+                'knowledge_react_agent': 'fas fa-book-reader',
+                'analysis_plan_agent': 'fas fa-chart-line',
+                'document_plan_agent': 'fas fa-file-alt'
+            };
+            return icons[agentName] || 'fas fa-robot';
+        },
+
+        getAgentDisplayName(agentName) {
+            const names = {
+                'knowledge_react_agent': '知识库专家',
+                'analysis_plan_agent': '数据分析专家',
+                'document_plan_agent': '文档处理专家'
+            };
+            return names[agentName] || agentName.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        },
+
+        getAgentDescription(agentName) {
+            const descriptions = {
+                'knowledge_react_agent': '基于你的文档知识库进行问答，擅长快速检索和生成相关答案。支持PDF、Word、Excel等多种文档格式。',
+                'analysis_plan_agent': '擅长处理复杂的数据分析任务，能够自动制定执行计划、分步骤分析数据并给出洞察和建议。',
+                'document_plan_agent': '处理长文档任务的专家，包括摘要生成、多文档对比分析、信息提取等，支持复杂的文档处理流程。'
+            };
+            return descriptions[agentName] || '智能Agent，提供专业的任务处理能力。';
+        },
+
+        getAgentStatusText(status) {
+            const statusMap = {
+                'idle': '空闲',
+                'working': '工作中',
+                'error': '异常',
+                'busy': '忙碌'
+            };
+            return statusMap[status] || status || '未知';
+        },
+
+        getTaskStatusText(status) {
+            const statusMap = {
+                'pending': '等待中',
+                'in_progress': '执行中',
+                'completed': '已完成',
+                'paused': '已暂停',
+                'failed': '执行失败',
+                'resumed': '已恢复'
+            };
+            return statusMap[status] || status || '未知状态';
+        },
+
+        formatTaskTime(timeStr) {
+            if (!timeStr) return '-';
+            try {
+                const date = new Date(timeStr);
+                return date.toLocaleString('zh-CN');
+            } catch {
+                return timeStr;
+            }
         },
 
         mergeDocumentsWithActiveDeletes(nextDocuments) {

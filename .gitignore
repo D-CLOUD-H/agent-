@@ -19,3 +19,20 @@ data/
 
 # test
 tests/
+
+# Logs & debug output
+*.log
+*_stderr.txt
+*_stdout.txt
+*_output.txt
+*_result.txt
+_temp_*.txt
+_db*.txt
+_tlog.txt
+_startup.log
+output.txt
+server_log.txt
+
+# Standalone executables
+set
+uv

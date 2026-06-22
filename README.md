@@ -123,6 +123,9 @@ uv run uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
   - 文档上传后执行三级滑动窗口分块，叶子分块向量化写入 Milvus，父级分块写入 PostgreSQL。
   - 用户注册/登录、JWT 鉴权、基于角色的 RBAC 权限控制（admin/user）。
   - 会话记忆与摘要，聊天与历史记录落地 PostgreSQL，并引入 Redis 缓存热点会话与父文档。
+  - Plan-and-Execute 架构：自主规划 → 执行 → 反思 → 重规划 → 完成，支持复杂多步骤任务。
+  -  多 Agent 协作架构：智能路由器分发任务，专家 Agent 通过统一接口协作执行。
+  -  记忆系统：短期/长期/向量化记忆。
 - **运行形态**：FastAPI 后端 + 纯前端（Vue 3 CDN 单页）+ Milvus 向量库。
 
 ## 关键创新点
@@ -142,6 +145,13 @@ uv run uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
 - **查询重写体系**：Step-Back 与 HyDE 两种扩展方式 + 路由选择，必要时触发重写检索。
 - **相关性评分门控**：基于结构化输出的 `grade_documents` 判断是否需要重写检索。
 - **实时思考链路展示**：通过 `asyncio` 事件循环穿透技术，实现 Agent 在执行 RAG、评分、重写等同步工具时，实时向前端推送思考步骤（Searching -> Grading -> Rewriting），彻底解决"静默思考"问题。
+- **Phase 1：Plan-and-Execute 规划架构**：基于 LangGraph 状态机实现「规划→执行→反思→重规划→完成」闭环；条件路由支持动态决策，`max_iterations` 防死循环；护栏系统提供输入/输出/Token 三层安全防护。
+- **Phase 1：任务规划引擎**：LLM + Pydantic 结构化输出生成可执行的子任务计划；支持 `plan()` 首次规划和 `replan()` 动态调整；`GoalChecker` 精确判断目标完成度。
+- **Phase 1：多层次记忆集成**：短期记忆（滑动窗口 + 摘要压缩）+ 长期记忆（关键词 + 重要性评分 + 过期机制 + 文件持久化），在 Plan-Execute 流程中自动注入上下文。
+- **Phase 2：统一 Agent 接口规范**：定义 `BaseExpertAgent` 抽象基类（`can_handle` / `execute` / `get_info`），所有专家 Agent 遵循统一契约，支持动态扩展。
+- **Phase 2：智能路由器 v2**：规则优先 + LLM 兜底的混合任务分类策略，支持 4 类路由（knowledge / plan / hybrid / unknown）；内置多层回退机制保证容错。
+- **Phase 2：适配器模式**：非侵入式包装现有 Agent（KnowledgeReActAdapter / PlanExecuteAdapter），保留既有能力的同时接入统一框架，无需修改一行旧代码。
+- **Phase 2：记忆桥接层（MemoryBridge）**：统一记忆访问入口，Agent 只需与桥接层交互即可自动完成短期记忆保存/长期记忆检索/执行追踪记录/状态持久化。
 
 ## 未来迭代（Todo Lists）
 
@@ -177,12 +187,24 @@ uv run uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
 2. 实现暂停功能与人工介入机制 --done
 3. 新增问题类型判断，简单问题跳过复杂处理流程
 4. 扩展网络搜索能力
-5. 支持多步骤规划与任务并行执行
-6. 搭建路由器节点，由 LLM 自主判断下一步动作
+5. 支持多步骤规划与任务并行执行 --done (Phase 1: Plan-and-Execute)
+6. 搭建路由器节点，由 LLM 自主判断下一步动作 --done (Phase 2: RouterAgent v2)
 7. 优化 memory 管理：集成 MemO、LangMem 等方案
-8. multi-agent：工具过多，把工具拆分给职责明确的专业化agent，提升工具选择的准确性和整体稳定性
+8. multi-agent：工具过多，把工具拆分给职责明确的专业化agent，提升工具选择的准确性和整体稳定性 --done (Phase 2: 适配器模式 + 统一接口)
 9. 历史记录会话名称可修改
-10. 死循环检测与恢复：_is_stuck + attempt_loop_recovery
+10. 死循环检测与恢复：_is_stuck + attempt_loop_recovery --done (Phase 1: max_iterations 防死循环)
+
+#### Phase 1 新增待办
+1. 护栏规则持续补充：扩展敏感词库与 Prompt 注入模式库
+2. 规划策略升级：引入并行子任务执行（DAG 调度）
+3. 反思优化：支持多维度评估（准确性/完整性/效率），加入 LLM-as-a-Judge
+4. 状态持久化：AgentState 支持断点恢复（Redis/PostgreSQL 落盘）
+
+#### Phase 2 新增待办
+1. 专家 Agent 池扩展：新增代码生成 Agent、数据分析 Agent、文档处理 Agent
+2. 协作链路优化：支持动态编排（不限于预定义的串联/并联）
+3. 路由器评估指标：分类准确率、回退触发率、端到端耗时监控
+4. Agent 热加载：新增专家 Agent 无需重启服务
 
 ### 后端服务建设（本轮已完成）
 
@@ -218,6 +240,12 @@ uv run uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
   - [models.py](backend/models.py)：ORM 模型定义（用户、会话、消息、父文档）。
   - [cache.py](backend/cache.py)：Redis JSON 缓存封装。
   - [agent.py](backend/agent.py)：LangChain Agent、会话存储、摘要逻辑。
+  - [agent_v2.py](backend/agent_v2.py)：**Phase 1** Plan-and-Execute Agent（规划→执行→反思→重规划→完成，LangGraph 状态机）。
+  - [react_agent.py](backend/react_agent.py)：ReAct Agent 重构版（整合工具集 + RAG，新增 LangSmith 追踪）。
+  - [planner.py](backend/planner.py)：**Phase 1** 任务规划引擎（`plan()` / `replan()`，Pydantic 结构化输出）。
+  - [executor.py](backend/executor.py)：**Phase 1** 子任务执行器（多轮工具调用链，LangSmith 追踪）。
+  - [reflection.py](backend/reflection.py)：**Phase 1** 结果反思模块（LLM 评估 + GoalChecker 目标检查）。
+  - [guardrails.py](backend/guardrails.py)：**Phase 1** 三层护栏（输入过滤 / 输出过滤 / Token 预算）。
   - [tools.py](backend/tools.py)：天气查询、知识库检索工具。
   - [embedding.py](backend/embedding.py)：本地 HuggingFace 稠密向量（默认 `BAAI/bge-m3`）+ BM25 稀疏向量；BM25 状态持久化与增量更新。
   - [document_loader.py](backend/document_loader.py)：PDF/Word 加载与分片。
@@ -225,6 +253,22 @@ uv run uvicorn backend.app:app --host 0.0.0.0 --port 8000 --reload
   - [milvus_writer.py](backend/milvus_writer.py)：向量写入（稠密+稀疏）。
   - [milvus_client.py](backend/milvus_client.py)：Milvus 集合定义、混合检索；`query_all` 分页查询（单次 `query` 的 `limit` 受服务端上限约束，删除前拉全量 chunk 文本时使用）。
   - [schemas.py](backend/schemas.py)：Pydantic 请求/响应模型。
+  - [upload_jobs.py](backend/upload_jobs.py)：上传任务进度管理（线程安全，步骤级状态追踪）。
+  - `agent/`：**Phase 2** 多 Agent 统一接口层
+    - [base_agent_interface.py](backend/agent/base_agent_interface.py)：统一专家 Agent 接口（`can_handle` / `execute` / `get_info`）。
+    - [memory_bridge.py](backend/agent/memory_bridge.py)：记忆桥接层（打通短期/长期记忆、追踪、状态持久化）。
+    - [decorators.py](backend/agent/decorators.py)：`@with_memory` 装饰器（自动记忆管理）。
+    - `adapters/`：适配器模式包装现有 Agent
+      - [knowledge_react_adapter.py](backend/agent/adapters/knowledge_react_adapter.py)：ReAct Agent → 统一接口适配器。
+      - [plan_execute_adapter.py](backend/agent/adapters/plan_execute_adapter.py)：Plan-Execute Agent → 统一接口适配器。
+  - `multi_agent/`：**Phase 2** 多 Agent 协作
+    - [router_agent_v2.py](backend/multi_agent/router_agent_v2.py)：智能路由器 v2（规则+LLM 混合分类，自动回退）。
+  - `memory/`：**Phase 3** 记忆系统
+    - [short_term.py](backend/memory/short_term.py)：短期记忆（滑动窗口 + 摘要压缩 + Session 隔离）。
+    - [long_term.py](backend/memory/long_term.py)：传统长期记忆（关键词 + 重要性评分 + 过期 + 文件持久化）。
+    - [long_term_vector.py](backend/memory/long_term_vector.py)：向量化长期记忆（Milvus 语义+关键词混合检索）。
+    - [state_manager.py](backend/memory/state_manager.py)：状态持久化管理器。
+  - `observability/`：**Phase 3** 可观测性
 - 前端：`frontend/`
   - [index.html](frontend/index.html) + [script.js](frontend/script.js) + [style.css](frontend/style.css)：Vue 3 + marked + highlight.js，提供聊天、历史会话、文档上传/删除界面。
 - 数据：`data/`
@@ -478,7 +522,224 @@ StreamingResponse(
 - **为什么不依赖框架自动取消？**：虽然 Starlette/FastAPI 拥有基于 `BaseHTTPMiddleware` 的级联取消机制（Cascading Cancellation），但在复杂的后台任务结构或特定中间件配置下，取消信号可能延迟或在传递链中丢失。显式调用 `.cancel()` 提供了**确定性的资源回收**保证。
 - **即时止损原理**：`agent_task.cancel()` 会立即在任务挂起点注入 `asyncio.CancelledError`。对于流式 LLM 请求，这会触发 `httpx` 关闭 TCP 连接。服务端（OpenAI 等）检测到 client 掉线后会立即停止推理，从而实现**真正的 Token 节省**。
 
+## Phase 1：Agent 核心规划引擎（Plan-and-Execute）
+
+在已有的 ReAct 模式（单轮工具调用 + RAG）基础上，新增了 **Plan-and-Execute** 架构，让 Agent 具备自主规划、执行、反思与动态调整的能力。
+
+### 整体架构
+
+```
+用户目标
+    │
+    ▼
+┌─────────────────────────────────────────────────────┐
+│              Plan-and-Execute 状态机                   │
+│                                                       │
+│  START ──► plan_node ──► execute_node ──► reflect_node  │
+│               ▲                           │            │
+│               │              ┌────────────┼────────┐   │
+│               │              │            │        │   │
+│           replan_node   execute      replan    complete │
+│               │          (继续执行)  (重规划)  (完成)  │
+│               │              │            │        │   │
+│               └──────────────┘            │        │   │
+│                                           ▼        │   │
+│                                       complete_node │   │
+│                                           │        │   │
+│                                           ▼        │   │
+│                                          END        │   │
+└─────────────────────────────────────────────────────┘
+```
+
+### 节点职责
+
+| 节点 | 触发条件 | 核心行为 |
+|------|---------|---------|
+| `plan_node` | 首次执行 | 调用 `TaskPlanner.plan()` 将用户目标拆解为子任务列表，初始化 `iteration=1` |
+| `execute_node` | 规划完成或继续执行 | 从计划中取出当前步骤，调用 `SubTaskExecutor.execute_sub_task()` 执行，支持多轮工具调用 |
+| `reflect_node` | 子任务完成 | LLM 评估结果质量（分数/通过/需重规划）；若全部完成，调用 `GoalChecker` 检查目标完成度 |
+| `replan_node` | 反思判定需重规划 | 调用 `TaskPlanner.replan()` 基于已有结果调整剩余计划，`iteration += 1` |
+| `complete_node` | 目标达成或达到最大迭代 | 汇总所有子任务结果，LLM 生成连贯的最终回答 |
+
+### 条件路由机制
+
+```python
+def _should_continue(self, state: AgentState) -> str:
+    status = state.get("status", "")
+    iteration = state.get("iteration", 0)
+    
+    if iteration >= self._max_iterations:
+        return "complete"  # 防死循环：强制完成
+    
+    if status == "executing":   return "execute"     # 继续执行下一子任务
+    if status == "planning":    return "replanning"   # 需要重规划
+    if status == "completing":  return "complete"     # 进入汇总阶段
+    if status == "failed":      return "failed"       # 失败退出
+```
+
+### 关键模块
+
+#### 1. 任务规划引擎（[planner.py](backend/planner.py)）
+- **`plan(goal, context, completed_tasks)`**：首次规划，生成 `Plan` 对象（含 `SubTaskPlan` 列表）。
+- **`replan(goal, current_plan, execution_results, failed_task_id)`**：重规划，基于已完成/失败的任务调整后续计划。
+- 使用 Pydantic `BaseModel` 强制 LLM 输出结构化计划（`id` / `description` / `dependencies`）。
+
+#### 2. 子任务执行器（[executor.py](backend/executor.py)）
+- 支持多轮工具调用：LLM 自主选择工具 → 执行 → 观察结果 → 继续或结束。
+- 集成 LangSmith `@traceable` 装饰器，每次调用自动上报追踪数据。
+- 记录 `ExecutionResult`（`task_id` / `success` / `result` / `duration_ms`）。
+
+#### 3. 反思模块（[reflection.py](backend/reflection.py)）
+- **`reflect(sub_task, execution_result, goal)`**：输出 `ReflectionResult`（`passed` / `score` / `need_replan` / `suggestions`）。
+- **`GoalChecker.check(goal, completed_results)`**：判断整体目标是否达成，返回 `completed` + `progress` + `reason`。
+- 支持纯规则模式（`use_llm=False`）做快速检查。
+
+#### 4. 护栏系统（[guardrails.py](backend/guardrails.py)）
+- **InputGuardrail**：敏感词检测（中英文正则）、Prompt 注入检测（已知注入模式库）、内容合规检查。
+- **OutputGuardrail**：API Key / 令牌泄露检测、系统指令泄露检测、不安全 URL/代码检测。
+- **TokenBudget**：用户粒度配额管理（`daily_limit` / `monthly_limit`），实时消耗跟踪，超出自动拒绝（429）。
+
+#### 5. Agent 状态管理（[state.py](backend/state.py)）
+- `AgentState`（`TypedDict`）：轻量级运行时状态，含 `goal` / `plan` / `results` / `trace` / `iteration` 等。
+- `SubTask`（`BaseModel`）：严格校验的子任务数据模型。
+- `create_initial_state()` / `add_trace()`：便捷的初始化和追踪工具函数。
+
+#### 6. 记忆集成
+- **短期记忆**（`ShortTermMessage`）：`deque` 滑动窗口（`max_messages` / `max_tokens`），中英文混合 Token 估算，Session 级隔离。
+- **长期记忆**（`LongTermMemory`）：关键词提取 + 重要性评分（`preference` / `fact` / `knowledge` 分类），过期机制 + JSON 文件持久化。
+- 在 `agent_v2.py` 的 `solve()` 中自动集成：短期记忆提供上下文，长期记忆补充用户历史偏好/事实。
+
+## Phase 2：多 Agent 协作架构
+
+在 Phase 1 单 Agent 规划能力的基础上，进一步构建了 **多 Agent 协作体系**，通过统一的接口规范和智能路由器实现任务分发与协作。
+
+### 整体架构
+
+```
+用户请求
+    │
+    ▼
+┌─────────────────────────────────────────────┐
+│          智能路由器 (RouterAgent v2)           │
+│                                               │
+│  ┌─────────────────────────────────────┐      │
+│  │         TaskClassifier               │      │
+│  │  ┌──────────┐   ┌───────────────┐   │      │
+│  │  │ 规则匹配  │   │ LLM 兜底分类  │   │      │
+│  │  │ (关键词)  │   │ (小型模型)    │   │      │
+│  │  └──────────┘   └───────────────┘   │      │
+│  └─────────────────────────────────────┘      │
+│            │                                    │
+│     ┌──────┼──────────┬──────────┐             │
+│     ▼      ▼          ▼          ▼             │
+│ knowledge  plan    hybrid    unknown            │
+│     │      │          │          │              │
+│     ▼      ▼          ▼          ▼              │
+│ ReAct   PlanExecute  协作链路   默认回答          │
+│ Agent   Agent       (串联执行)                   │
+└─────────────────────────────────────────────────┘
+```
+
+### 核心设计
+
+#### 1. 统一 Agent 接口（[base_agent_interface.py](backend/agent/base_agent_interface.py)）
+
+所有专家 Agent 必须实现三个核心方法：
+
+```python
+class BaseExpertAgent(ABC):
+    @abstractmethod
+    def can_handle(self, task: str) -> bool:
+        """判断是否能处理指定任务"""
+    
+    @abstractmethod
+    async def execute(self, task_data: Dict) -> Dict:
+        """执行任务的统一入口"""
+    
+    @abstractmethod
+    def get_info(self) -> Dict:
+        """获取 Agent 的能力和状态信息"""
+```
+
+配套的 `TaskData` / `ResultData` 数据结构统一输入输出格式，`ResultData` 提供 `create()` 工厂方法自动推断成功/失败状态。
+
+#### 2. 智能路由器 v2（[router_agent_v2.py](backend/multi_agent/router_agent_v2.py)）
+
+**任务分类策略**（规则优先，LLM 兜底）：
+
+| 策略 | 适用场景 | 示例关键词 |
+|------|---------|-----------|
+| 关键词规则 | 意图明确的简单任务 | "天气"、"计算"、"知识"、"分析" |
+| LLM 分类 | 模糊/复杂/多义任务 | 用轻量模型判断 `task_type` 和 `complexity` |
+| 默认降级 | 无法分类的任务 | 路由到通用 Agent 或直接 LLM 回答 |
+
+**输出分类**：`TaskClassification` 包含 `task_type`（knowledge / plan / hybrid / unknown）、`complexity`（simple / medium / complex）、`confidence`、`requires_multiple_agents`、`suggested_workflow`。
+
+**回退机制**：当首选 Agent 执行失败时，路由器自动降级到备选 Agent；若全部失败则返回默认回答，保证系统容错。
+
+#### 3. 适配器模式（[adapters/](backend/agent/adapters/)）
+
+- **[KnowledgeReActAdapter](backend/agent/adapters/knowledge_react_adapter.py)**：包装现有 `agent.py` 的 RAG 检索 + 流式输出能力，适配统一接口。适用于知识问答、术语解释、文档查询等场景。
+- **[PlanExecuteAdapter](backend/agent/adapters/plan_execute_adapter.py)**：包装 `agent_v2.py` 的 Plan-and-Execute 能力，适配统一接口。适用于分析报告、多步骤任务、复杂规划等场景。
+
+适配器设计原则：
+- **非侵入式**：不修改原有 Agent 的任何代码。
+- **保留特性**：保留流式输出、RAG 实时步骤推送、工具日志等既有能力。
+- **统一追踪**：集成 Tracer 系统，执行日志统一格式。
+
+#### 4. Agent 装饰器（[decorators.py](backend/agent/decorators.py)）
+
+`@with_memory()` 装饰器为 Agent API 端点提供自动记忆管理：
+
+```python
+@router.post("/chat")
+@with_memory(context_window=20, auto_save=True)
+async def chat_api(request: ChatRequest, context: list = None):
+    response = await agent.process(context)
+    return {"response": response}
+```
+
+功能：自动从短期记忆加载上下文、自动保存用户/助手消息、自动将执行经验写入长期记忆（情景记忆），兼容 FastAPI `Request` 对象和 Pydantic 模型。
+
+#### 5. 记忆桥接层（[memory_bridge.py](backend/agent/memory_bridge.py)）
+
+统一的记忆访问入口，Agent 只需与 `MemoryBridge` 交互即可打通所有子系统：
+
+| 方法 | 功能 | 对接子系统 |
+|------|------|-----------|
+| `add_chat_message()` | 保存对话消息 | ShortTermMemory |
+| `get_chat_context()` | 获取对话上下文 | ShortTermMemory |
+| `search_long_term()` | 检索长期记忆 | VectorLongTermMemory |
+| `record_experience()` | 记录执行经验 | LongTermMemory + Tracer |
+| `get_state()` | 获取任务状态 | TaskStateManager |
+| `save_state()` | 持久化状态 | TaskStateManager |
+
+#### 6. 执行追踪与可观测性（[observability/](backend/observability/)）
+
+- **[tracer.py](backend/observability/tracer.py)**：自研追踪系统（单例 `Tracer` + 观察者模式），支持 `LogLevel`（DEBUG / INFO / WARNING / ERROR / CRITICAL）和 `LogType`（LLM_CALL / TOOL_CALL / ROUTE_DECISION 等 12 种类型），提供 `@trace` 装饰器和 `trace_context` 上下文管理器。
+- **[langsmith_adapter.py](backend/observability/langsmith_adapter.py)**：桥接自研 Tracer → LangSmith 云端，通过环境变量自动配置；提供 `traceable` 装饰器用于 LLM 调用级细粒度追踪。
+
 ## 更新日志
+
+### 2026-06-xx Phase 2：多 Agent 协作架构
+- **统一 Agent 接口**：定义 `BaseExpertAgent` 抽象基类（`can_handle` / `execute` / `get_info`），所有专家 Agent 遵循统一调用规范。
+- **智能路由器 Agent v2**：基于规则+轻量 LLM 的混合任务分类器，支持 `knowledge / plan / hybrid / unknown` 四类路由；内置回退机制，首选 Agent 失败时自动降级。
+- **适配器模式包装**：`KnowledgeReActAdapter` 将原有 RAG Agent 包装为统一接口；`PlanExecuteAdapter` 将 Phase 1 的 Plan-Execute Agent 包装为统一接口，实现新旧代码无缝集成。
+- **Agent 间协作**：支持多 Agent 串联执行（如知识检索 → 分析推理），统一会话 ID 保证上下文连贯。
+
+### 2026-06-xx Phase 1：Agent 核心规划引擎（Plan-and-Execute）
+- **Plan-and-Execute 架构**：基于 LangGraph 状态机构建「规划 → 执行 → 反思 → 重规划 → 完成」的完整 Agent 循环，支持最多 `max_iterations` 次迭代防死循环。
+  - `plan_node`：首次规划，将用户目标拆解为子任务序列。
+  - `execute_node`：按计划顺序执行每个子任务，支持工具调用链。
+  - `reflect_node`：LLM 评估执行结果质量（`score` / `passed` / `need_replan`）。
+  - `replan_node`：根据反思结果动态调整后续计划，更新规划次数。
+  - `complete_node`：汇总所有子任务结果生成最终回答。
+- **任务规划引擎**（`planner.py`）：支持 `plan()` 首次规划和 `replan()` 重规划，Pydantic 结构化输出强制 LLM 输出合规计划。
+- **子任务执行器**（`executor.py`）：支持多轮工具调用，集成 LangSmith `@traceable` 追踪，记录每次调用的耗时与结果。
+- **反思模块**（`reflection.py`）：LLM 驱动的质量评估 + `GoalChecker` 目标完成度检查，支持精确判断是否全量完成。
+- **护栏系统**（`guardrails.py`）：三层安全防护——输入过滤（敏感词/Prompt 注入检测）、输出过滤（泄密/不安全内容检查）、Token 预算（用户粒度配额与实时消耗追踪）。
+- **短期记忆集成**：`ShortTermMemory` 滑动窗口管理（`max_messages` / `max_tokens`），自动摘要压缩，Session 级隔离。
+- **长期记忆集成**：`LongTermMemory` 关键词+重要性评分检索，过期机制，文件持久化；自动保存高价值用户目标与偏好。
 
 ### 2026-04-08 本地嵌入与 BM25 持久化
 - **稠密向量**：由兼容 API 改为 `langchain_huggingface` 本地模型（默认 `BAAI/bge-m3`），支持 `EMBEDDING_MODEL` / `EMBEDDING_DEVICE`；Milvus `dense_embedding` 维度与 `DENSE_EMBEDDING_DIM` 对齐（默认 1024）。

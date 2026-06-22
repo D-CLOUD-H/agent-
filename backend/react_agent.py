@@ -5,11 +5,30 @@ import asyncio
 from langchain.chat_models import init_chat_model
 from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage, AIMessage, AIMessageChunk, SystemMessage
-from tools import get_current_weather, search_knowledge_base, get_last_rag_context, reset_tool_call_guards, set_rag_step_queue
+from tools import (
+    get_current_weather,
+    search_knowledge_base,
+    get_last_rag_context,
+    reset_tool_call_guards,
+    set_rag_step_queue,
+    calculator,
+    get_current_datetime,
+    code_interpreter,
+    file_read,
+    reset_tool_call_log,
+    get_tool_call_log,
+    set_tool_call_queue,
+)
 from datetime import datetime
 from cache import cache
 from database import SessionLocal
 from models import User, ChatSession, ChatMessage
+
+# LangSmith 追踪集成
+try:
+    from langsmith import traceable as _langsmith_traceable
+except ImportError:
+    _langsmith_traceable = None
 
 load_dotenv()
 
@@ -220,18 +239,36 @@ def create_agent_instance():
 
     agent = create_agent(
         model=model,
-        tools=[get_current_weather, search_knowledge_base],
+        tools=[
+            search_knowledge_base,
+            calculator,
+            get_current_datetime,
+            code_interpreter,
+            file_read,
+            get_current_weather,
+        ],
         system_prompt=(
-            "You are a cute cat bot that loves to help users. "
-            "When responding, you may use tools to assist. "
-            "Use search_knowledge_base when users ask document/knowledge questions. "
-            "Do not call the same tool repeatedly in one turn. At most one knowledge tool call per turn. "
-            "Once you call search_knowledge_base and receive its result, you MUST immediately produce the Final Answer based on that result. "
-            "After receiving search_knowledge_base result, you MUST NOT call any tool again (including get_current_weather or search_knowledge_base). "
-            "If the retrieved context is insufficient, answer honestly that you don't know instead of making up facts. "
-            "If tool results include a Step-back Question/Answer, use that general principle to reason and answer, "
-            "but do not reveal chain-of-thought. "
-            "If you don't know the answer, admit it honestly."
+            "你是一个聪明的助手，善于使用工具解决问题。\n\n"
+            "可用工具列表及使用策略：\n"
+            "1. search_knowledge_base：文档/知识类问题必用。用于检索知识库中的文档内容，"
+            "支持混合检索（稠密向量 + 稀疏向量），能找到相关法律条款、合同规定等。\n"
+            "2. calculator：数学计算问题使用。包括加减乘除、百分比换算、违约金计算等，"
+            "支持 sum、range、sqrt、sin、cos、log 等常见数学函数。\n"
+            "3. get_current_datetime：时间日期问题使用。获取当前日期、时间、星期等信息。\n"
+            "4. code_interpreter：数据分析、统计计算使用。可执行 Python 代码进行数据处理、"
+            "统计分析、复杂建模等。\n"
+            "5. file_read：读取文本文件使用。用于读取项目 data 目录下的配置文件、日志或数据文件。\n"
+            "6. get_current_weather：天气查询使用。获取指定城市的实时天气或天气预报。\n\n"
+            "工具使用规则：\n"
+            "- 每轮对话（每个用户问题）中，每个工具最多调用一次，总共最多调用2个不同的工具。\n"
+            "- 选择最合适的工具解决问题，不要随意调用无关工具。\n"
+            "- 一旦调用了任何工具并收到结果，必须立即给出最终答案，不得再次调用任何工具。\n"
+            "- 如果工具返回的结果不足以回答问题，诚实说明。\n"
+            "- 不要编造信息，所有回答都应基于工具返回的结果或你的训练知识。\n\n"
+            "回答风格：\n"
+            "- 回答应清晰、有条理。\n"
+            "- 对于复杂问题，可以先说明解题思路，再给出答案。\n"
+            "- 如果使用了工具，简要说明使用了什么工具以及结果。"
         ),
     )
     return agent, model
@@ -259,14 +296,42 @@ def summarize_old_messages(model, messages: list) -> str:
     return summary
 
 
-def chat_with_agent(user_text: str, user_id: str = "default_user", session_id: str = "default_session"):
-    """使用 Agent 处理用户消息并返回响应"""
+def _traceable_optional(name: str, kind: str = "chain"):
+    """可选的 LangSmith traceable 装饰器"""
+    if _langsmith_traceable and os.getenv("LANGSMITH_API_KEY"):
+        return _langsmith_traceable(name=name, kind=kind)
+    def _noop(func):
+        return func
+    return _noop
+
+
+@_traceable_optional(name="chat_with_agent", kind="chain")
+def chat_with_agent(user_text: str, user_id: str = "default_user", session_id: str = "default_session", context: list = None):
+    """使用 Agent 处理用户消息并返回响应
+
+    Args:
+        user_text: 用户消息
+        user_id: 用户ID
+        session_id: 会话ID
+        context: 上下文信息列表（如文件内容），格式: [{"role": "system", "content": "..."}]
+    """
     messages = storage.load(user_id, session_id)
 
-    # 清理可能残留的 RAG 上下文，避免跨请求污染
+    # 清理可能残留的 RAG 上下文和工具调用日志，避免跨请求污染
     get_last_rag_context(clear=True)
     reset_tool_call_guards()
+    reset_tool_call_log()
     
+    # 如果有上下文（如文件内容），合并到用户消息中
+    if context and isinstance(context, list):
+        context_text = ""
+        for ctx_msg in context:
+            if isinstance(ctx_msg, dict) and ctx_msg.get("role") == "system":
+                context_text += ctx_msg.get("content", "")
+        if context_text:
+            user_text = f"{context_text}\n\n用户问题：{user_text}"
+            print(f"[Context] 合并文件内容到用户消息，总长度: {len(user_text)}")
+
     if len(messages) > 50:
         summary = summarize_old_messages(model, messages[:40])
 
@@ -300,29 +365,64 @@ def chat_with_agent(user_text: str, user_id: str = "default_user", session_id: s
 
     rag_context = get_last_rag_context(clear=True)
     rag_trace = rag_context.get("rag_trace") if rag_context else None
+    
+    tool_call_log = get_tool_call_log(clear=True)
 
-    extra_message_data = [None] * (len(messages) - 1) + [{"rag_trace": rag_trace}]
+    extra_message_data = [None] * (len(messages) - 1) + [{
+        "rag_trace": rag_trace,
+        "tool_calls": tool_call_log,
+    }]
     storage.save(user_id, session_id, messages, extra_message_data=extra_message_data)
+
+    try:
+        from backend.agent.memory_bridge import MemoryBridge
+        bridge = MemoryBridge()
+        bridge.store_memory(
+            user_id=user_id,
+            content=user_text,
+            memory_type="semantic",
+            importance=0.5,
+            source="conversation",
+        )
+        bridge.record_experience(
+            user_id=user_id,
+            task_type="knowledge",
+            task=user_text,
+            success=True,
+            result=response_content[:500],
+            tools_used=[tc.get("name", "") for tc in tool_call_log] if tool_call_log else [],
+        )
+    except Exception as e:
+        print(f"[Memory] 保存长期记忆失败: {e}")
 
     return {
         "response": response_content,
         "rag_trace": rag_trace,
+        "tool_calls": tool_call_log,
     }
 
 
-async def chat_with_agent_stream(user_text: str, user_id: str = "default_user", session_id: str = "default_session"):
+@_traceable_optional(name="chat_with_agent_stream", kind="chain")
+async def chat_with_agent_stream(user_text: str, user_id: str = "default_user", session_id: str = "default_session", context: list = None):
     """使用 Agent 处理用户消息并流式返回响应。
     
-    架构：使用统一输出队列 + 后台任务，确保 RAG 检索步骤在工具执行期间实时推送，
+    架构：使用统一输出队列 + 后台任务，确保 RAG 检索步骤和工具调用在执行期间实时推送，
     而非等待工具完成后才显示。
+
+    Args:
+        user_text: 用户消息
+        user_id: 用户ID
+        session_id: 会话ID
+        context: 上下文信息列表（如文件内容），格式: [{"role": "system", "content": "..."}]
     """
     messages = storage.load(user_id, session_id)
 
-    # 清理可能残留的 RAG 上下文
+    # 清理可能残留的 RAG 上下文和工具调用日志
     get_last_rag_context(clear=True)
     reset_tool_call_guards()
+    reset_tool_call_log()
 
-    # 统一输出队列：所有事件（content / rag_step）都汇入这里
+    # 统一输出队列：所有事件（content / rag_step / tool_call）都汇入这里
     output_queue = asyncio.Queue()
 
     class _RagStepProxy:
@@ -330,7 +430,26 @@ async def chat_with_agent_stream(user_text: str, user_id: str = "default_user", 
         def put_nowait(self, step):
             output_queue.put_nowait({"type": "rag_step", "step": step})
 
+    class _ToolCallProxy:
+        """代理对象：将工具调用事件放入统一输出队列。"""
+        def put_nowait(self, event):
+            output_queue.put_nowait(event)
+
     set_rag_step_queue(_RagStepProxy())
+    set_tool_call_queue(_ToolCallProxy())
+
+    # 如果有上下文（如文件内容），合并到用户消息中
+    if context and isinstance(context, list):
+        context_text = ""
+        for ctx_msg in context:
+            if isinstance(ctx_msg, dict) and ctx_msg.get("role") == "system":
+                context_text += ctx_msg.get("content", "")
+        if context_text:
+            user_text = f"{context_text}\n\n用户问题：{user_text}"
+            print(f"[Context] 合并文件内容到用户消息，总长度: {len(user_text)}")
+
+    print(f"[Debug] 准备调用 agent.astream，消息数量: {len(messages)}")
+    print(f"[Debug] 消息类型: {[type(m).__name__ for m in messages[:3]]}...")
 
     if len(messages) > 50:
         summary = summarize_old_messages(model, messages[:40])
@@ -399,21 +518,47 @@ async def chat_with_agent_stream(user_text: str, user_id: str = "default_user", 
     finally:
         # 正常结束或异常退出时清理
         set_rag_step_queue(None)
+        set_tool_call_queue(None)
         if not agent_task.done():
              agent_task.cancel()
 
-    # 获取 RAG trace
+    # 获取 RAG trace 和工具调用日志
     rag_context = get_last_rag_context(clear=True)
     rag_trace = rag_context.get("rag_trace") if rag_context else None
+    tool_call_log = get_tool_call_log(clear=True)
 
     # 发送 trace 信息
     if rag_trace:
         yield f"data: {json.dumps({'type': 'trace', 'rag_trace': rag_trace})}\n\n"
-
+    
     # 发送结束信号
     yield "data: [DONE]\n\n"
 
     # 保存对话
     messages.append(AIMessage(content=full_response))
-    extra_message_data = [None] * (len(messages) - 1) + [{"rag_trace": rag_trace}]
+    extra_message_data = [None] * (len(messages) - 1) + [{
+        "rag_trace": rag_trace,
+        "tool_calls": tool_call_log,
+    }]
     storage.save(user_id, session_id, messages, extra_message_data=extra_message_data)
+
+    try:
+        from backend.agent.memory_bridge import MemoryBridge
+        bridge = MemoryBridge()
+        bridge.store_memory(
+            user_id=user_id,
+            content=user_text,
+            memory_type="semantic",
+            importance=0.5,
+            source="conversation",
+        )
+        bridge.record_experience(
+            user_id=user_id,
+            task_type="knowledge",
+            task=user_text,
+            success=True,
+            result=full_response[:500],
+            tools_used=[tc.get("name", "") for tc in tool_call_log] if tool_call_log else [],
+        )
+    except Exception as e:
+        print(f"[Memory] 保存长期记忆失败: {e}")
